@@ -48,6 +48,29 @@ namespace Pinetime {
         return state == State::Ready;
       }
 
+      // Called about 10 times a second from SystemTask: retries finding ANCS if an
+      // earlier try came up empty (iOS can publish it a moment after pairing) or got stuck
+      void Poll(uint16_t connectionHandle);
+
+      // CyberWatch diagnostics, shown in Settings > About
+      struct Diagnostics {
+        uint8_t tries = 0;          // times discovery was started
+        bool encrypted = false;
+        bool serviceFound = false;
+        uint16_t events = 0;        // new-notification events from the phone
+        uint16_t fetched = 0;       // notifications whose details came back
+        uint16_t shown = 0;         // texts handed to CyberAlert
+        uint8_t lastError = 0;
+        std::array<char, 33> lastApp {};
+      };
+      const Diagnostics& Diag() const {
+        return diag;
+      }
+      const char* StateName() const;
+      static const AppleNotificationCenterClient* Instance() {
+        return instance;
+      }
+
       // Called from the NimBLE C callbacks
       int OnServiceDiscoveryEvent(uint16_t connectionHandle, const ble_gatt_error* error, const ble_gatt_svc* service);
       int OnCharacteristicDiscoveryEvent(uint16_t connectionHandle, const ble_gatt_error* error, const ble_gatt_chr* characteristic);
@@ -104,6 +127,15 @@ namespace Pinetime {
       static constexpr size_t titleMaxSize = CyberAlertStore::senderMaxLength;
       static constexpr size_t messageMaxSize = CyberAlertStore::textMaxLength;
       static constexpr uint32_t requestTimeoutMs = 5000;
+
+      static constexpr uint32_t retryEveryMs = 10000;
+      static constexpr uint32_t stuckAfterMs = 15000;
+      static constexpr uint8_t maxTries = 6;
+      static inline const AppleNotificationCenterClient* instance = nullptr;
+      Diagnostics diag;
+      uint32_t attemptTick = 0;
+      bool polling = false;
+      uint32_t pollStartTick = 0;
 
       void StartServiceDiscovery(uint16_t connectionHandle);
       void RequestSecurity(uint16_t connectionHandle);

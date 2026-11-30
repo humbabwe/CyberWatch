@@ -2,9 +2,11 @@
 #include <algorithm>
 #include <task.h>
 #include "displayapp/screens/SystemInfo.h"
+#include <cstring>
 #include <lvgl/lvgl.h>
 #include "displayapp/DisplayApp.h"
 #include "displayapp/screens/Label.h"
+#include "components/ble/AppleNotificationCenterClient.h"
 #include "Version.h"
 #include "BootloaderVersion.h"
 #include "components/battery/BatteryController.h"
@@ -51,6 +53,9 @@ SystemInfo::SystemInfo(Pinetime::Applications::DisplayApp* app,
     screens {app,
              0,
              {[this]() -> std::unique_ptr<Screen> {
+                return CreateScreenCyberAlert();
+              },
+              [this]() -> std::unique_ptr<Screen> {
                 return CreateScreen1();
               },
               [this]() -> std::unique_ptr<Screen> {
@@ -96,7 +101,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen1() {
                         BootloaderVersion::VersionString());
   lv_label_set_align(label, LV_LABEL_ALIGN_CENTER);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(0, 5, label);
+  return std::make_unique<Screens::Label>(1, 6, label);
 }
 
 std::unique_ptr<Screen> SystemInfo::CreateScreen2() {
@@ -175,7 +180,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen2() {
                         touchPanel.GetFwVersion(),
                         TARGET_DEVICE_NAME);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(1, 5, label);
+  return std::make_unique<Screens::Label>(2, 6, label);
 }
 
 extern int mallocFailedCount;
@@ -214,7 +219,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen3() {
                         mallocFailedCount,
                         stackOverflowCount);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(2, 5, label);
+  return std::make_unique<Screens::Label>(3, 6, label);
 }
 
 bool SystemInfo::sortById(const TaskStatus_t& lhs, const TaskStatus_t& rhs) {
@@ -280,7 +285,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen4() {
     }
     lv_table_set_cell_value(infoTask, i + 1, 3, buffer);
   }
-  return std::make_unique<Screens::Label>(3, 5, infoTask);
+  return std::make_unique<Screens::Label>(4, 6, infoTask);
 }
 
 std::unique_ptr<Screen> SystemInfo::CreateScreen5() {
@@ -297,5 +302,42 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen5() {
                            "#006000 (InfiniTime fork)#");
   lv_label_set_align(label, LV_LABEL_ALIGN_CENTER);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(4, 5, label);
+  return std::make_unique<Screens::Label>(5, 6, label);
+}
+
+// CyberWatch: how far CyberAlert gets with the iPhone, for troubleshooting
+std::unique_ptr<Screen> SystemInfo::CreateScreenCyberAlert() {
+  const auto* ancs = Pinetime::Controllers::AppleNotificationCenterClient::Instance();
+  lv_obj_t* label = lv_label_create(lv_scr_act(), nullptr);
+  lv_label_set_recolor(label, true);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_BREAK);
+  lv_obj_set_width(label, 236);
+  if (ancs == nullptr) {
+    lv_label_set_text_static(label, "#00b000 CyberAlert#\nNot running");
+  } else {
+    const auto& d = ancs->Diag();
+    const char* app = d.lastApp[0] == '\0' ? "-" : d.lastApp.data();
+    // Messages' ID is long; show only the part after the last dot
+    const char* dot = std::strrchr(app, '.');
+    lv_label_set_text_fmt(label,
+                          "#00b000 CyberAlert#\n"
+                          "#006000 Link#    %s\n"
+                          "#006000 iPhone#  %s\n"
+                          "#006000 Tries#   %d\n"
+                          "#006000 Events#  %d\n"
+                          "#006000 Fetched# %d\n"
+                          "#006000 Shown#   %d\n"
+                          "#006000 Last#    %s\n"
+                          "#006000 Error#   %d",
+                          d.encrypted ? "secure" : "open",
+                          ancs->StateName(),
+                          d.tries,
+                          d.events,
+                          d.fetched,
+                          d.shown,
+                          dot != nullptr ? dot + 1 : app,
+                          d.lastError);
+  }
+  lv_obj_align(label, lv_scr_act(), LV_ALIGN_IN_TOP_LEFT, 4, 4);
+  return std::make_unique<Screens::Label>(0, 6, label);
 }

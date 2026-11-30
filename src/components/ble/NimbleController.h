@@ -69,6 +69,10 @@ namespace Pinetime {
         return anService;
       };
 
+      void PollAncs() {
+        ancsClient.Poll(connectionHandle);
+      }
+
       Pinetime::Controllers::CyberAlertStore& cyberAlerts() {
         return cyberAlertStore;
       };

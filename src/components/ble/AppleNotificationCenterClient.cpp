@@ -49,6 +49,61 @@ namespace {
 
 AppleNotificationCenterClient::AppleNotificationCenterClient(Pinetime::System::SystemTask& systemTask, CyberAlertStore& cyberAlertStore)
   : systemTask {systemTask}, cyberAlertStore {cyberAlertStore} {
+  instance = this;
+}
+
+const char* AppleNotificationCenterClient::StateName() const {
+  switch (state) {
+    case State::Idle:
+      return diag.tries == 0 ? "Not started" : (diag.serviceFound ? "Stopped" : "No service");
+    case State::WaitingForEncryption:
+      return "Securing";
+    case State::DiscoveringService:
+    case State::DiscoveringCharacteristics:
+    case State::DiscoveringDataSourceDescriptor:
+    case State::DiscoveringNotificationSourceDescriptor:
+      return "Searching";
+    case State::SubscribingDataSource:
+    case State::SubscribingNotificationSource:
+      return "Subscribing";
+    case State::Ready:
+      return "Ready";
+  }
+  return "?";
+}
+
+void AppleNotificationCenterClient::Poll(uint16_t connectionHandle) {
+  if (connectionHandle == BLE_HS_CONN_HANDLE_NONE || state == State::Ready) {
+    return;
+  }
+  ble_gap_conn_desc desc;
+  if (ble_gap_conn_find(connectionHandle, &desc) != 0) {
+    return;
+  }
+  diag.encrypted = desc.sec_state.encrypted;
+
+  const uint32_t now = xTaskGetTickCount();
+  if (!polling) {
+    polling = true;
+    pollStartTick = now;
+  }
+  const uint32_t sinceAttempt = now - attemptTick;
+  const bool idle = state == State::Idle;
+  // Never started 15 s into the connection (the regular discovery stalled before reaching ANCS)
+  const bool neverStarted = idle && diag.tries == 0 && (now - pollStartTick) >= pdMS_TO_TICKS(stuckAfterMs);
+  // Any other state that hasn't moved on in a while is stuck (a reply that never came)
+  const bool stuck = !idle && sinceAttempt >= pdMS_TO_TICKS(stuckAfterMs);
+  const bool retryDue = idle && diag.tries > 0 && sinceAttempt >= pdMS_TO_TICKS(retryEveryMs);
+  if (!(stuck || retryDue || neverStarted) || diag.tries >= maxTries) {
+    return;
+  }
+
+  this->connectionHandle = connectionHandle;
+  if (desc.sec_state.encrypted) {
+    StartServiceDiscovery(connectionHandle);
+  } else {
+    RequestSecurity(connectionHandle);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -58,6 +113,11 @@ AppleNotificationCenterClient::AppleNotificationCenterClient(Pinetime::System::S
 void AppleNotificationCenterClient::Discover(uint16_t connectionHandle, std::function<void(uint16_t)> onServiceDiscovered) {
   NRF_LOG_INFO("[ANCS] Starting discovery");
   this->onServiceDiscovered = onServiceDiscovered;
+  if (state != State::Idle && state != State::WaitingForEncryption) {
+    // Already started (encryption or a retry got there first) or already Ready
+    FinishDiscoveryStep(connectionHandle);
+    return;
+  }
   this->connectionHandle = connectionHandle;
 
   ble_gap_conn_desc desc;
@@ -78,7 +138,11 @@ void AppleNotificationCenterClient::Discover(uint16_t connectionHandle, std::fun
 }
 
 void AppleNotificationCenterClient::OnEncryptionChanged(uint16_t connectionHandle) {
-  if (state == State::WaitingForEncryption && connectionHandle == this->connectionHandle) {
+  diag.encrypted = true;
+  // Start right away whenever the link gets encrypted, even if the regular
+  // discovery (which waits for time sync first) hasn't reached ANCS yet
+  if (state == State::Idle || state == State::WaitingForEncryption) {
+    this->connectionHandle = connectionHandle;
     NRF_LOG_INFO("[ANCS] Link encrypted, resuming discovery");
     StartServiceDiscovery(connectionHandle);
   }
@@ -87,11 +151,19 @@ void AppleNotificationCenterClient::OnEncryptionChanged(uint16_t connectionHandl
 void AppleNotificationCenterClient::RequestSecurity(uint16_t connectionHandle) {
   NRF_LOG_INFO("[ANCS] Requesting security");
   state = State::WaitingForEncryption;
+  attemptTick = xTaskGetTickCount();
+  if (diag.tries < 255) {
+    diag.tries++;
+  }
   ble_gap_security_initiate(connectionHandle);
 }
 
 void AppleNotificationCenterClient::StartServiceDiscovery(uint16_t connectionHandle) {
   state = State::DiscoveringService;
+  attemptTick = xTaskGetTickCount();
+  if (diag.tries < 255) {
+    diag.tries++;
+  }
   serviceStartHandle = 0;
   serviceEndHandle = 0;
   if (ble_gattc_disc_svc_by_uuid(connectionHandle, &ancsServiceUuid.u, OnServiceDiscoveredCallback, this) != 0) {
@@ -124,6 +196,7 @@ int AppleNotificationCenterClient::OnServiceDiscoveryEvent(uint16_t connectionHa
     if (ble_uuid_cmp(&ancsServiceUuid.u, &service->uuid.u) == 0) {
       NRF_LOG_INFO("[ANCS] Service found: 0x%x - 0x%x", service->start_handle, service->end_handle);
       serviceStartHandle = service->start_handle;
+      diag.serviceFound = true;
       serviceEndHandle = service->end_handle;
     }
     return 0;
@@ -241,6 +314,7 @@ int AppleNotificationCenterClient::OnSubscribeEvent(uint16_t connectionHandle, c
       RequestSecurity(connectionHandle);
     } else {
       NRF_LOG_INFO("[ANCS] Subscribe failed: %d", error->status);
+      diag.lastError = static_cast<uint8_t>(error->status & 0xff);
       state = State::Idle;
     }
     FinishDiscoveryStep(connectionHandle);
@@ -290,6 +364,9 @@ void AppleNotificationCenterClient::OnNotificationSource(const os_mbuf* om) {
   const uint8_t eventFlags = data[1];
   const uint32_t uid = ReadUint32(&data[4]);
 
+  if (eventId == eventIdAdded && diag.events < 65535) {
+    diag.events++;
+  }
   if (eventId == eventIdAdded && (eventFlags & eventFlagPreExisting) == 0) {
     QueuePush(uid);
     FetchNext();
@@ -371,6 +448,7 @@ int AppleNotificationCenterClient::OnControlPointWriteEvent(uint16_t /*connectio
   if (error->status != 0) {
     // e.g. 0xA2 "invalid parameter" if the notification is already gone
     NRF_LOG_INFO("[ANCS] Control point error: %d", error->status);
+    diag.lastError = static_cast<uint8_t>(error->status & 0xff);
     EndRequest();
     FetchNext();
   }
@@ -470,6 +548,11 @@ void AppleNotificationCenterClient::ParseByte(uint8_t byte) {
 
 void AppleNotificationCenterClient::OnAttributesComplete() {
   appId[appIdLength] = '\0';
+  if (diag.fetched < 65535) {
+    diag.fetched++;
+  }
+  std::memcpy(diag.lastApp.data(), appId.data(), std::min(appIdLength + 1, diag.lastApp.size()));
+  diag.lastApp.back() = '\0';
 
   if (std::strcmp(appId.data(), messagesAppId) != 0) {
     return; // CyberAlert only plays texts from Messages
@@ -484,6 +567,9 @@ void AppleNotificationCenterClient::OnAttributesComplete() {
 
   cyberAlertStore.Commit();
   alert = nullptr;
+  if (diag.shown < 65535) {
+    diag.shown++;
+  }
 
   NRF_LOG_INFO("[ANCS] New CyberAlert");
   systemTask.PushMessage(Pinetime::System::Messages::OnCyberAlert);
@@ -491,6 +577,11 @@ void AppleNotificationCenterClient::OnAttributesComplete() {
 
 void AppleNotificationCenterClient::Reset() {
   state = State::Idle;
+  // Fresh connection: allow a fresh round of tries (counters for texts are kept)
+  diag.tries = 0;
+  polling = false;
+  diag.encrypted = false;
+  diag.serviceFound = false;
   connectionHandle = BLE_HS_CONN_HANDLE_NONE;
   onServiceDiscovered = nullptr;
   serviceStartHandle = serviceEndHandle = 0;
