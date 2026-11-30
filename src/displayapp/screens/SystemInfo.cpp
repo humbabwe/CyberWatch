@@ -321,22 +321,29 @@ std::unique_ptr<Screen> SystemInfo::CreateScreenCyberAlert() {
     const char* dot = std::strrchr(app, '.');
     lv_label_set_text_fmt(label,
                           "#00b000 CyberAlert#\n"
-                          "#006000 Link#    %s\n"
-                          "#006000 iPhone#  %s\n"
-                          "#006000 Tries#   %d\n"
-                          "#006000 Events#  %d\n"
-                          "#006000 Fetched# %d\n"
-                          "#006000 Shown#   %d\n"
-                          "#006000 Last#    %s\n"
-                          "#006000 Error#   %d",
+                          "#006000 Link#   %s\n"
+                          "#006000 iPhone# %s\n"
+                          "#006000 Tries#  %d  #006000 Err# %d\n"
+                          "#006000 Events# %d\n"
+                          "#006000 Got#    %d  #006000 Shown# %d\n"
+                          "#006000 Last#   %s\n"
+                          "#006000 Rx#     %d @%d\n"
+                          "#006000 NS#     %d/%d\n"
+                          "#006000 DS#     %d/%d",
                           d.encrypted ? "secure" : "open",
                           ancs->StateName(),
                           d.tries,
+                          d.lastError,
                           d.events,
                           d.fetched,
                           d.shown,
                           dot != nullptr ? dot + 1 : app,
-                          d.lastError);
+                          d.rx,
+                          d.lastRxHandle,
+                          d.nsHandle,
+                          d.nsCccd,
+                          d.dsHandle,
+                          d.dsCccd);
   }
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_IN_TOP_LEFT, 4, 4);
   return std::make_unique<Screens::Label>(0, 6, label);

@@ -293,6 +293,9 @@ int AppleNotificationCenterClient::OnDescriptorDiscoveryEvent(uint16_t connectio
   }
 
   state = forDataSource ? State::SubscribingDataSource : State::SubscribingNotificationSource;
+  diag.nsHandle = notificationSourceHandle;
+  diag.dsHandle = dataSourceHandle;
+  (forDataSource ? diag.dsCccd : diag.nsCccd) = cccdHandle;
   Subscribe(connectionHandle, cccdHandle);
   return 0;
 }
@@ -344,6 +347,10 @@ int AppleNotificationCenterClient::OnSubscribeEvent(uint16_t connectionHandle, c
 // ---------------------------------------------------------------------------
 
 void AppleNotificationCenterClient::OnNotification(ble_gap_event* event) {
+  if (diag.rx < 65535) {
+    diag.rx++;
+  }
+  diag.lastRxHandle = event->notify_rx.attr_handle;
   if (state != State::Ready || event->notify_rx.conn_handle != connectionHandle) {
     return;
   }

@@ -62,6 +62,12 @@ namespace Pinetime {
         uint16_t shown = 0;         // texts handed to CyberAlert
         uint8_t lastError = 0;
         std::array<char, 33> lastApp {};
+        uint16_t rx = 0;            // every notification the phone sent on this link
+        uint16_t lastRxHandle = 0;
+        uint16_t nsHandle = 0;      // Notification Source value handle
+        uint16_t nsCccd = 0;
+        uint16_t dsHandle = 0;      // Data Source value handle
+        uint16_t dsCccd = 0;
       };
       const Diagnostics& Diag() const {
         return diag;
