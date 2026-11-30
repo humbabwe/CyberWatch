@@ -52,11 +52,11 @@ namespace Pinetime {
         static constexpr uint32_t stillMs = CYBERWATCH_STILL_MS; // no steps for this long counts as sitting still
 
         // Guarding against bad sensor readings (tune these after wearing it)
-        static constexpr uint32_t levelHoldMs = 20000;   // a new status must hold this long before it shows
+        static constexpr uint32_t levelHoldMs = 10000;   // a new status must hold this long before it shows
         static constexpr uint8_t maxJumpBpm = 25;        // a reading this far from the average is suspect...
         static constexpr uint32_t jumpConfirmMs = 5000;  // ...unless it keeps up this long
         static constexpr int32_t swingingSpeed = 250;    // motion this strong = arm swinging (shake-to-wake is 150)
-        static constexpr uint32_t swingSettleMs = 3000;  // keep ignoring readings this long after swinging stops
+        static constexpr uint32_t swingSettleMs = 3000;  // counts as moving this long after swinging stops (no POISON)
 
         void UpdateLevel(uint8_t bpm, bool reading, uint32_t elapsedMs);
         bool IsSittingStill();
