@@ -3,6 +3,7 @@
 #include <task.h>
 #include "displayapp/screens/SystemInfo.h"
 #include <cstring>
+#include <cstdio>
 #include <lvgl/lvgl.h>
 #include "displayapp/DisplayApp.h"
 #include "displayapp/screens/Label.h"
@@ -56,6 +57,9 @@ SystemInfo::SystemInfo(Pinetime::Applications::DisplayApp* app,
                 return CreateScreenCyberAlert();
               },
               [this]() -> std::unique_ptr<Screen> {
+                return CreateScreenCyberAlertLog();
+              },
+              [this]() -> std::unique_ptr<Screen> {
                 return CreateScreen1();
               },
               [this]() -> std::unique_ptr<Screen> {
@@ -101,7 +105,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen1() {
                         BootloaderVersion::VersionString());
   lv_label_set_align(label, LV_LABEL_ALIGN_CENTER);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(1, 6, label);
+  return std::make_unique<Screens::Label>(2, 7, label);
 }
 
 std::unique_ptr<Screen> SystemInfo::CreateScreen2() {
@@ -180,7 +184,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen2() {
                         touchPanel.GetFwVersion(),
                         TARGET_DEVICE_NAME);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(2, 6, label);
+  return std::make_unique<Screens::Label>(3, 7, label);
 }
 
 extern int mallocFailedCount;
@@ -219,7 +223,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen3() {
                         mallocFailedCount,
                         stackOverflowCount);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(3, 6, label);
+  return std::make_unique<Screens::Label>(4, 7, label);
 }
 
 bool SystemInfo::sortById(const TaskStatus_t& lhs, const TaskStatus_t& rhs) {
@@ -285,7 +289,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen4() {
     }
     lv_table_set_cell_value(infoTask, i + 1, 3, buffer);
   }
-  return std::make_unique<Screens::Label>(4, 6, infoTask);
+  return std::make_unique<Screens::Label>(5, 7, infoTask);
 }
 
 std::unique_ptr<Screen> SystemInfo::CreateScreen5() {
@@ -302,7 +306,7 @@ std::unique_ptr<Screen> SystemInfo::CreateScreen5() {
                            "#006000 (InfiniTime fork)#");
   lv_label_set_align(label, LV_LABEL_ALIGN_CENTER);
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_CENTER, 0, 0);
-  return std::make_unique<Screens::Label>(5, 6, label);
+  return std::make_unique<Screens::Label>(6, 7, label);
 }
 
 // CyberWatch: how far CyberAlert gets with the iPhone, for troubleshooting
@@ -346,5 +350,43 @@ std::unique_ptr<Screen> SystemInfo::CreateScreenCyberAlert() {
                           d.dsCccd);
   }
   lv_obj_align(label, lv_scr_act(), LV_ALIGN_IN_TOP_LEFT, 4, 4);
-  return std::make_unique<Screens::Label>(0, 6, label);
+  return std::make_unique<Screens::Label>(0, 7, label);
+}
+
+// CyberWatch: the last few things the iPhone sent, for troubleshooting
+std::unique_ptr<Screen> SystemInfo::CreateScreenCyberAlertLog() {
+  const auto* ancs = Pinetime::Controllers::AppleNotificationCenterClient::Instance();
+  lv_obj_t* label = lv_label_create(lv_scr_act(), nullptr);
+  lv_label_set_recolor(label, true);
+  lv_label_set_long_mode(label, LV_LABEL_LONG_BREAK);
+  lv_obj_set_width(label, 236);
+  if (ancs == nullptr) {
+    lv_label_set_text_static(label, "#00b000 CyberAlert log#\nNot running");
+  } else {
+    const auto& d = ancs->Diag();
+    static char text[400];
+    int n = snprintf(text, sizeof(text), "#00b000 New %d Upd %d Del %d#\n", d.added, d.modified, d.removed);
+    static constexpr const char* names[] = {"new", "upd", "del"};
+    for (const auto& e : d.recentEvents) {
+      if (e.id == 0xff || n >= static_cast<int>(sizeof(text))) {
+        continue;
+      }
+      n += snprintf(text + n,
+                    sizeof(text) - n,
+                    "%s c%d f%d #%u\n",
+                    e.id < 3 ? names[e.id] : "?",
+                    e.category,
+                    e.flags,
+                    static_cast<unsigned>(e.uid));
+    }
+    for (size_t i = 0; i < d.recentApps.size(); i++) {
+      if (d.recentApps[i][0] == '\0' || n >= static_cast<int>(sizeof(text))) {
+        continue;
+      }
+      n += snprintf(text + n, sizeof(text) - n, "#006000 %c# %s\n", d.recentResults[i], d.recentApps[i].data());
+    }
+    lv_label_set_text(label, text);
+  }
+  lv_obj_align(label, lv_scr_act(), LV_ALIGN_IN_TOP_LEFT, 4, 4);
+  return std::make_unique<Screens::Label>(1, 7, label);
 }

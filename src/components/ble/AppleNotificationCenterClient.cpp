@@ -371,16 +371,50 @@ void AppleNotificationCenterClient::OnNotificationSource(const os_mbuf* om) {
   const uint8_t eventFlags = data[1];
   const uint32_t uid = ReadUint32(&data[4]);
 
-  if (eventId == eventIdAdded && diag.events < 65535) {
-    diag.events++;
+  // Diagnostics
+  for (size_t i = 1; i < diag.recentEvents.size(); i++) {
+    diag.recentEvents[i - 1] = diag.recentEvents[i];
   }
-  if (eventId == eventIdAdded && (eventFlags & eventFlagPreExisting) == 0) {
+  diag.recentEvents.back() = {eventId, eventFlags, data[2], static_cast<uint16_t>(uid & 0xffff)};
+  if (eventId == eventIdAdded && diag.added < 65535) {
+    diag.added++;
+  } else if (eventId == eventIdModified && diag.modified < 65535) {
+    diag.modified++;
+  } else if (eventId == eventIdRemoved && diag.removed < 65535) {
+    diag.removed++;
+  }
+
+  const bool preExisting = (eventFlags & eventFlagPreExisting) != 0;
+  if (eventId == eventIdAdded && !preExisting) {
+    QueuePush(uid);
+    FetchNext();
+  } else if (eventId == eventIdModified && !preExisting && !WasFetched(uid)) {
+    // iOS may send a new text as an update to an existing Messages notification
     QueuePush(uid);
     FetchNext();
   } else if (eventId == eventIdRemoved) {
     // Read or cleared on the phone before the watch fetched it
     QueueRemove(uid);
   }
+}
+
+bool AppleNotificationCenterClient::WasFetched(uint32_t uid) const {
+  for (auto fetched : fetchedUids) {
+    if (fetched == uid && uid != 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void AppleNotificationCenterClient::RecordResult(char result) {
+  for (size_t i = 1; i < diag.recentApps.size(); i++) {
+    diag.recentApps[i - 1] = diag.recentApps[i];
+    diag.recentResults[i - 1] = diag.recentResults[i];
+  }
+  std::memcpy(diag.recentApps.back().data(), appId.data(), std::min(appIdLength + 1, diag.recentApps.back().size()));
+  diag.recentApps.back().back() = '\0';
+  diag.recentResults.back() = result;
 }
 
 void AppleNotificationCenterClient::QueuePush(uint32_t uid) {
@@ -561,16 +595,23 @@ void AppleNotificationCenterClient::OnAttributesComplete() {
   std::memcpy(diag.lastApp.data(), appId.data(), std::min(appIdLength + 1, diag.lastApp.size()));
   diag.lastApp.back() = '\0';
 
+  fetchedUids[fetchedUidNext] = requestUid;
+  fetchedUidNext = (fetchedUidNext + 1) % fetchedUids.size();
+
   if (std::strcmp(appId.data(), messagesAppId) != 0) {
+    RecordResult('A');
     return; // CyberAlert only plays texts from Messages
   }
   if (alert == nullptr) {
     NRF_LOG_INFO("[ANCS] CyberAlert queue full, text dropped");
+    RecordResult('F');
     return;
   }
   if (alert->textLength == 0) {
+    RecordResult('E');
     return;
   }
+  RecordResult('S');
 
   cyberAlertStore.Commit();
   alert = nullptr;

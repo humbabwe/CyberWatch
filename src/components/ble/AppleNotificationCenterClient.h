@@ -68,6 +68,21 @@ namespace Pinetime {
         uint16_t nsCccd = 0;
         uint16_t dsHandle = 0;      // Data Source value handle
         uint16_t dsCccd = 0;
+        uint16_t added = 0;
+        uint16_t modified = 0;
+        uint16_t removed = 0;
+        // Last few Notification Source events (newest last)
+        struct Event {
+          uint8_t id = 0xff;
+          uint8_t flags = 0;
+          uint8_t category = 0;
+          uint16_t uid = 0;
+        };
+        std::array<Event, 4> recentEvents {};
+        // Full app IDs of the last few fetched notifications, and whether CyberAlert took them
+        // ('S' shown, 'A' other app, 'E' empty text, 'F' store full)
+        std::array<std::array<char, 33>, 3> recentApps {};
+        std::array<char, 3> recentResults {};
       };
       const Diagnostics& Diag() const {
         return diag;
@@ -120,6 +135,7 @@ namespace Pinetime {
 
       // ANCS protocol values (Apple ANCS specification)
       static constexpr uint8_t eventIdAdded = 0;
+      static constexpr uint8_t eventIdModified = 1;
       static constexpr uint8_t eventIdRemoved = 2;
       static constexpr uint8_t eventFlagPreExisting = 1 << 2;
       static constexpr uint8_t commandGetNotificationAttributes = 0;
@@ -141,6 +157,11 @@ namespace Pinetime {
       Diagnostics diag;
       uint32_t attemptTick = 0;
       bool polling = false;
+      // UIDs already fetched, so an update to one isn't played twice
+      std::array<uint32_t, 8> fetchedUids {};
+      uint8_t fetchedUidNext = 0;
+      bool WasFetched(uint32_t uid) const;
+      void RecordResult(char result);
       uint32_t pollStartTick = 0;
 
       void StartServiceDiscovery(uint16_t connectionHandle);
