@@ -141,8 +141,8 @@ void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapse
     newLevel = Level::Offline;
     smoothedBpm = 0.0f;
   } else if (reading) {
-    // Arm swinging hard (a tennis swing, a lift): wrist sensors read badly while
-    // moving, so trust nothing until the arm has been calmer for a few seconds
+    // Arm swinging hard (running, a tennis swing, a lift). Readings still count
+    // (exercise is exactly when CAUTION and DANGER should show); moving only rules out POISON.
     if (motionController.CurrentShakeSpeed() >= swingingSpeed) {
       sinceSwingMs = 0;
     } else if (sinceSwingMs < swingSettleMs) {
@@ -152,7 +152,7 @@ void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapse
 
     // A sudden big jump (70 to 160 in a second) is usually a bad reading.
     // Only believe it if it keeps up for a few seconds.
-    bool useReading = !swinging;
+    bool useReading = true;
     if (useReading && smoothedBpm != 0.0f) {
       const float diff = static_cast<float>(bpm) - smoothedBpm;
       if (diff > maxJumpBpm || diff < -static_cast<float>(maxJumpBpm)) {
@@ -165,9 +165,7 @@ void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapse
 
     // Average over a few seconds so one odd reading doesn't change the colour
     if (smoothedBpm == 0.0f) {
-      if (!swinging) {
-        smoothedBpm = bpm;
-      }
+      smoothedBpm = bpm;
     } else if (useReading) {
       // About 3 seconds to catch up
       smoothedBpm += (static_cast<float>(bpm) - smoothedBpm) * std::min(1.0f, static_cast<float>(elapsedMs) / 3000.0f);
@@ -184,7 +182,7 @@ void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapse
 
     // Heart rate up while sitting still: POISON. Up while moving is exercise.
     const float poisonCutoff = level == Level::Poison ? poison - down : poison;
-    if (IsSittingStill() && smoothedBpm >= poisonCutoff) {
+    if (IsSittingStill() && !swinging && smoothedBpm >= poisonCutoff) {
       newLevel = Level::Poison;
     } else {
       switch (level) {
