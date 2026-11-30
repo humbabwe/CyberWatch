@@ -20,6 +20,18 @@ namespace {
   // Step tracking outlives the screen (it's rebuilt every time the watch wakes),
   // so sitting still keeps counting while the screen is off
   bool stepsTracked = false;
+
+  // Heart rate history also outlives the screen, so waking the watch shows the
+  // recent average straight away instead of starting from nothing
+  struct Sample {
+    uint8_t bpm;
+    uint32_t tick;
+  };
+  std::array<Sample, 12> samples {};
+  uint8_t sampleNext = 0;
+  bool everRead = false;
+  uint32_t lastReadingTick = 0;
+  float lastAverage = 0.0f;
   uint32_t lastStepCount = 0;
   uint32_t stillSinceTick = 0;
 }
@@ -60,6 +72,7 @@ WatchFaceCyberWatch::WatchFaceCyberWatch(Controllers::HeartRateController& heart
   heartRateController.SetFastSampling(true);
 
   lastTick = lv_tick_get();
+  openTick = lastTick;
   taskRefresh = lv_task_create(RefreshTaskCallback, tickMs, LV_TASK_PRIO_MID, this);
 }
 
@@ -79,24 +92,56 @@ void WatchFaceCyberWatch::Refresh() {
   const bool reading = heartRateController.State() == Controllers::HeartRateController::States::Running && bpm > 0;
 
   if (reading) {
-    sinceReadingMs = 0;
-  } else if (sinceReadingMs < offlineAfterMs) {
-    sinceReadingMs += elapsedMs;
+    everRead = true;
+    lastReadingTick = lv_tick_get();
   }
+  // Time without a reading. Opening the screen starts a fresh grace period, so
+  // raising the wrist never lands on OFFLINE straight away.
+  const uint32_t sinceOpen = lv_tick_elaps(openTick);
+  const uint32_t sinceLast = everRead ? lv_tick_elaps(lastReadingTick) : sinceOpen;
+  sinceReadingMs = std::min(sinceOpen, sinceLast);
+  const bool alive = sinceReadingMs < offlineAfterMs;
+
+  // Once a second, add the current reading to the history (unless it's a sudden jump
+  // that hasn't kept up for a few seconds yet)
+  sampleAccumMs += elapsedMs;
+  if (sampleAccumMs >= 1000) {
+    sampleAccumMs = 0;
+    if (reading) {
+      bool useReading = true;
+      const float current = AverageBpm();
+      if (current > 0.0f) {
+        const float diff = static_cast<float>(bpm) - current;
+        if (diff > maxJumpBpm || diff < -static_cast<float>(maxJumpBpm)) {
+          jumpMs += 1000;
+          useReading = jumpMs >= jumpConfirmMs;
+        } else {
+          jumpMs = 0;
+        }
+      }
+      if (useReading) {
+        samples[sampleNext] = {bpm, lv_tick_get()};
+        sampleNext = (sampleNext + 1) % samples.size();
+      }
+    }
+  }
+
+  // The rate the line beats at: the 10 second average, else the last average if
+  // it's recent, else a resting 60
+  float average = AverageBpm();
+  if (average > 0.0f) {
+    lastAverage = average;
+  } else if (lastAverage > 0.0f && everRead && sinceLast < offlineAfterMs) {
+    average = lastAverage;
+  } else {
+    average = defaultBpm;
+  }
+  displayBpm = average;
+
+  // Evenly spaced beats at that rate, rather than every raw blip from the sensor
   sinceSpikeMs += elapsedMs;
-
-  // A beat was detected since the last update
-  const uint32_t beatCount = heartRateController.BeatCount();
-  bool beat = beatCount != lastBeatCount;
-  lastBeatCount = beatCount;
-
-  // If the detector misses beats (loose strap, moving arm) but the BPM is
-  // known, keep the line beating at that rate instead of going flat
-  if (!beat && reading && sinceSpikeMs > (60000u * 3u) / (2u * bpm)) {
-    beat = true;
-  }
-
-  if (beat && sinceReadingMs < offlineAfterMs && sinceSpikeMs >= minimumSpikeGapMs) {
+  const uint32_t beatIntervalMs = static_cast<uint32_t>(60000.0f / std::max(30.0f, displayBpm));
+  if (alive && spikeIndex < 0 && sinceSpikeMs >= beatIntervalMs) {
     spikeIndex = 0;
     sinceSpikeMs = 0;
   }
@@ -110,12 +155,25 @@ void WatchFaceCyberWatch::Refresh() {
       points[i].y = points[i + newPoints].y;
     }
     for (uint8_t i = pointCount - newPoints; i < pointCount; i++) {
-      points[i].y = static_cast<lv_coord_t>(baselineY + NextOffset(sinceReadingMs < offlineAfterMs));
+      points[i].y = static_cast<lv_coord_t>(baselineY + NextOffset(alive));
     }
     lv_line_set_points(line, points.data(), pointCount);
   }
 
-  UpdateLevel(bpm, reading, elapsedMs);
+  UpdateLevel(alive, elapsedMs);
+}
+
+float WatchFaceCyberWatch::AverageBpm() const {
+  // Average of the readings from the last 10 seconds
+  uint32_t total = 0;
+  uint8_t count = 0;
+  for (const auto& sample : samples) {
+    if (sample.bpm > 0 && lv_tick_elaps(sample.tick) <= averageWindowMs) {
+      total += sample.bpm;
+      count++;
+    }
+  }
+  return count == 0 ? 0.0f : static_cast<float>(total) / count;
 }
 
 int8_t WatchFaceCyberWatch::NextOffset(bool alive) {
@@ -134,13 +192,13 @@ int8_t WatchFaceCyberWatch::NextOffset(bool alive) {
   return static_cast<int8_t>(static_cast<int>((noiseSeed >> 16) % 3) - 1);
 }
 
-void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapsedMs) {
+void WatchFaceCyberWatch::UpdateLevel(bool alive, uint32_t elapsedMs) {
   Level newLevel = level;
 
-  if (sinceReadingMs >= offlineAfterMs) {
+  if (!alive) {
     newLevel = Level::Offline;
-    smoothedBpm = 0.0f;
-  } else if (reading) {
+  } else {
+    const float smoothedBpm = displayBpm;
     // Arm swinging hard (running, a tennis swing, a lift). Readings still count
     // (exercise is exactly when CAUTION and DANGER should show); moving only rules out POISON.
     if (motionController.CurrentShakeSpeed() >= swingingSpeed) {
@@ -149,30 +207,6 @@ void WatchFaceCyberWatch::UpdateLevel(uint8_t bpm, bool reading, uint32_t elapse
       sinceSwingMs += elapsedMs;
     }
     const bool swinging = sinceSwingMs < swingSettleMs;
-
-    // A sudden big jump (70 to 160 in a second) is usually a bad reading.
-    // Only believe it if it keeps up for a few seconds.
-    bool useReading = true;
-    if (useReading && smoothedBpm != 0.0f) {
-      const float diff = static_cast<float>(bpm) - smoothedBpm;
-      if (diff > maxJumpBpm || diff < -static_cast<float>(maxJumpBpm)) {
-        jumpMs += elapsedMs;
-        useReading = jumpMs >= jumpConfirmMs;
-      } else {
-        jumpMs = 0;
-      }
-    }
-
-    // Average over a few seconds so one odd reading doesn't change the colour
-    if (smoothedBpm == 0.0f) {
-      smoothedBpm = bpm;
-    } else if (useReading) {
-      // About 3 seconds to catch up
-      smoothedBpm += (static_cast<float>(bpm) - smoothedBpm) * std::min(1.0f, static_cast<float>(elapsedMs) / 3000.0f);
-    }
-    if (smoothedBpm == 0.0f) {
-      return; // no trustworthy reading yet
-    }
 
     const float caution = settingsController.GetAgentCautionBpm();
     const float danger = settingsController.GetAgentDangerBpm();

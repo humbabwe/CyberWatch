@@ -47,7 +47,9 @@ namespace Pinetime {
         static constexpr uint8_t pointCount = 240 / stepX + 1;
         static constexpr lv_coord_t baselineY = 132;
         static constexpr uint16_t minimumSpikeGapMs = 300;
-        static constexpr uint16_t offlineAfterMs = 5000; // no reading this long: OFFLINE
+        static constexpr uint32_t offlineAfterMs = 120000; // no heart reading for 2 minutes: OFFLINE
+        static constexpr uint32_t averageWindowMs = 10000; // the line and status follow a 10 second average
+        static constexpr float defaultBpm = 60.0f;          // until there's a reading: a calm resting beat
         static constexpr uint8_t hysteresisBpm = 3;
         static constexpr uint32_t stillMs = CYBERWATCH_STILL_MS; // no steps for this long counts as sitting still
 
@@ -58,7 +60,8 @@ namespace Pinetime {
         static constexpr int32_t swingingSpeed = 250;    // motion this strong = arm swinging (shake-to-wake is 150)
         static constexpr uint32_t swingSettleMs = 3000;  // counts as moving this long after swinging stops (no POISON)
 
-        void UpdateLevel(uint8_t bpm, bool reading, uint32_t elapsedMs);
+        void UpdateLevel(bool alive, uint32_t elapsedMs);
+        float AverageBpm() const;
         bool IsSittingStill();
         void ApplyLevel();
         int8_t NextOffset(bool reading);
@@ -71,8 +74,10 @@ namespace Pinetime {
         int8_t spikeIndex = -1; // position in the spike shape, -1 when not drawing one
         uint32_t lastBeatCount = 0;
         uint32_t sinceSpikeMs = 0;
-        uint32_t sinceReadingMs = offlineAfterMs;
-        float smoothedBpm = 0.0f;
+        uint32_t sinceReadingMs = 0;
+        float displayBpm = defaultBpm;
+        uint32_t sampleAccumMs = 0;
+        uint32_t openTick = 0;
         uint32_t jumpMs = 0;      // how long readings have been far from the average
         uint32_t sinceSwingMs = swingSettleMs;
         Level pendingLevel = Level::Offline;
